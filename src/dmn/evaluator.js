@@ -82,30 +82,6 @@ function toComparableNumber(val) {
     return Number(s);
 }
 
-function translateFeelToJs(raw) {
-    // Mask quoted string literals so FEEL keywords inside strings are never rewritten
-    const literals = [];
-    const masked = raw.replace(/"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'/g, (match) => {
-        const idx = literals.push(match) - 1;
-        return `__VJS_STR_${idx}__`;
-    });
-
-    let jsExpr = masked
-        .replace(/\bif\b/g, "(")
-        .replace(/\bthen\b/g, " ? ")
-        .replace(/\belse\b/g, " : ")
-        .replace(/\band\b/g, " && ")
-        .replace(/\bor\b/g, " || ")
-        .replace(/(?<![<>!=])=(?!=)/g, " === ");
-
-    const ifCount = (masked.match(/\bif\b/g) || []).length;
-    for (let i = 0; i < ifCount; i++) {
-        jsExpr += ")";
-    }
-
-    return jsExpr.replace(/__VJS_STR_(\d+)__/g, (_, i) => literals[Number(i)]);
-}
-
 export function matchFeelUnaryTest(testExpr, actualValue) {
     if (testExpr === null || testExpr === undefined) return true;
     const trimmed = String(testExpr).trim();
@@ -159,30 +135,65 @@ export function matchFeelUnaryTest(testExpr, actualValue) {
     return expected === actual;
 }
 
+// Interpret the starter's FEEL subset without executing imported text as JavaScript.
+const operators = new Map([
+    ["or", [1, (a,b) => a || b]], ["and", [2, (a,b) => a && b]],
+    ["=", [3, (a,b) => a === b]], ["!=", [3, (a,b) => a !== b]],
+    ["<", [4, (a,b) => a < b]], [">", [4, (a,b) => a > b]],
+    ["<=", [4, (a,b) => a <= b]], [">=", [4, (a,b) => a >= b]],
+    ["+", [5, (a,b) => a + b]], ["-", [5, (a,b) => a - b]],
+    ["*", [6, (a,b) => a * b]], ["/", [6, (a,b) => a / b]]
+]);
+
 export function evaluateFeelExpression(expression, context = {}) {
-    if (!expression || !String(expression).trim()) return undefined;
-    const raw = String(expression).trim();
+    const raw = String(expression ?? "").trim();
+    if (!raw) return undefined;
+    if (Object.hasOwn(context, raw)) return context[raw];
+    const tokens = raw.match(/"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|\d+(?:\.\d+)?|[a-zA-Z_$][\w$]*|<=|>=|!=|\S/g);
+    let cursor = 0;
 
-    // Direct variable lookup first
-    if (Object.prototype.hasOwnProperty.call(context, raw)) {
-        return context[raw];
+    function expect(token) {
+        if (tokens[cursor++] !== token) throw new SyntaxError();
     }
 
-    // Simple scalar literal
-    if (/^(".*"|'.*'|-?\d+(?:\.\d+)?|true|false|null)$/.test(raw)) {
-        return parseScalar(raw);
+    function read(min = 0) {
+        const token = tokens[cursor++];
+        let value;
+        if (token === "if") {
+            const test = read();
+            expect("then");
+            const yes = read();
+            expect("else");
+            const no = read();
+            value = test ? yes : no;
+        } else if (token === "(") {
+            value = read();
+            expect(")");
+        } else if (token === "-") {
+            value = -read(7);
+        } else if (Object.hasOwn(context, token)) {
+            value = context[token];
+        } else if (/^(?:["'\d]|true$|false$|null$)/.test(token)) {
+            value = parseScalar(token);
+        } else {
+            throw new SyntaxError();
+        }
+        while (operators.has(tokens[cursor])) {
+            const [precedence, apply] = operators.get(tokens[cursor]);
+            if (precedence < min) break;
+            cursor++;
+            value = apply(value, read(precedence + 1));
+        }
+        return value;
     }
 
-    // Convert FEEL `if A then B else C`, `and`, `or`, `=` into safe JS expression
     try {
-        const jsExpr = translateFeelToJs(raw);
-        const keys = Object.keys(context).filter((k) => /^[a-zA-Z_$][a-zA-Z0-9_$]*$/.test(k));
-        const values = keys.map((k) => context[k]);
-        const fn = new Function(...keys, `"use strict"; return (${jsExpr});`);
-        return fn(...values);
+        const value = read();
+        if (cursor === tokens.length) return value;
     } catch {
-        return parseScalar(raw);
+        // Unrecognised expressions remain literal values.
     }
+    return parseScalar(raw);
 }
 
 export function evaluateDecisionTable(table, context, nodeById = null) {
