@@ -8,6 +8,8 @@ ready: true
 
 Build Decision Model and Notation (DMN) diagrams with editable decision tables, literal expressions, configurable hit policies, support for a subset of FEEL expressions, interactive decision simulation and DMN XML import/export.
 
+> **For coding agents.** This guide explains how the starter works and where to make changes. If you already have it running, jump to [Architecture](#architecture).
+
 ## Architecture
 
 One model stores the diagram and the logic attached to each decision. `activeView` selects the canvas or a decision id.
